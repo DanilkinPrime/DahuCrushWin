@@ -19,9 +19,7 @@ import (
 	"github.com/golang-gui/goui/ui"
 )
 
-// ---------------------------------------------------------------------------
-// Shared app state (lives for the whole process; not recreated on rebuild)
-// ---------------------------------------------------------------------------
+
 
 type pageID string
 
@@ -80,6 +78,10 @@ type snapCard struct {
 	Img     image.Image
 }
 
+type CameraTextConfig struct {
+	Channel string
+	Lines   []string
+}
 func newState() *appState {
 	s := &appState{
 		page:          ui.MakeState(pageMenu),
@@ -173,13 +175,13 @@ func buildRoot(app ui.App, st *appState) ui.View {
 func pageMenuView(app ui.App, st *appState) ui.View {
 	return ui.VBox(
 		ui.HBox(
-			ui.Label("DahuCrush").StyleName("title"),
-			ui.Spacer(),
+			ui.Label("DahuCrush"),
+			ui.Box().MainWeight(1),
 			ui.Button("⚙").OnClick(func() {
 				st.page.Set(pageSettings)
 			}),
 		),
-		ui.Spacer(),
+		ui.Box().MinHeight(24),
 		ui.Button("1. Круш камер").OnClick(func() {
 			st.page.Set(pageCrash)
 		}),
@@ -189,7 +191,6 @@ func pageMenuView(app ui.App, st *appState) ui.View {
 		ui.Button("3. Редактор текста").OnClick(func() {
 			st.page.Set(pageEditor)
 		}),
-		ui.Spacer(),
 	).Spacing(12).Padding(20)
 }
 
