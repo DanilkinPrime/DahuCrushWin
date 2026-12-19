@@ -1,0 +1,40 @@
+name: Build DahuCrush
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'   # or 1.25.x if you prefer
+          cache: true
+
+      - name: Resolve modules
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go get github.com/golang-gui/goui@v0.8.5
+          go mod tidy
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags="-s -w -H=windowsgui" -o DahuCrush.exe .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DahuCrush-windows-amd64
+          path: DahuCrush.exe
+          if-no-files-found: error
