@@ -2,798 +2,851 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"image"
+	"image/color"
 	"image/png"
-	"io"
-	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/golang-gui/goui/core/geometry"
+	"github.com/golang-gui/goui/gui"
+	"github.com/golang-gui/goui/layout"
+	"github.com/golang-gui/goui/platform/graphics"
+	"github.com/golang-gui/goui/style"
 	"github.com/golang-gui/goui/theme/modern"
 	"github.com/golang-gui/goui/ui"
 )
 
-type pageID string
-
 const (
-	pageMenu     pageID = "menu"
-	pageScan     pageID = "scan"
-	pageCrash    pageID = "crash"
-	pageEditor   pageID = "editor"
-	pageSettings pageID = "settings"
+	appID    = "com.dahuacrush.desktop"
+	windowID = "main"
 )
 
-type appState struct {
-	page ui.State[pageID]
-
-	threadsText  ui.State[string]
-	portText     ui.State[string]
-	filterText   ui.State[string]
-	ruleFullSN   ui.State[bool]
-	ipFileName   ui.State[string]
-	ipFilePath   ui.State[string]
-	ipStatus     ui.State[string]
-	ipLog        ui.State[string]
-	ipScanning   ui.State[bool]
-	cancelIPScan context.CancelFunc
-	ipScanMu     sync.Mutex
-
-	workersText   ui.State[string]
-	rpsText       ui.State[string]
-	fixCam        ui.State[bool]
-	snapCam       ui.State[bool]
-	textCam       ui.State[bool]
-	cloudFileName ui.State[string]
-	cloudFilePath ui.State[string]
-	crashStatus   ui.State[string]
-	crashLog      ui.State[string]
-	cloudScanning ui.State[bool]
-	cancelCloud   context.CancelFunc
-	cloudMu       sync.Mutex
-	snapshots     ui.State[[]snapCard]
-	snapTotal     ui.State[int]
-
-	editorText ui.State[string]
-
-	channelText ui.State[string]
-	customText  ui.State[string]
-	gradOn      ui.State[bool]
-}
-
-type snapCard struct {
-	Serial  string
-	Details string
-	Img     image.Image
-}
-
 type CameraTextConfig struct {
-	Channel string
-	Lines   []string
+	Channel string   `json:"channel"`
+	Lines   []string `json:"lines"`
 }
 
-func newState() *appState {
-	return &appState{
-		page:          ui.MakeState(pageMenu),
-		threadsText:   ui.MakeState("50"),
-		portText:      ui.MakeState("37777"),
-		filterText:    ui.MakeState("PAG, PAZ, PAJ"),
-		ruleFullSN:    ui.MakeState(false),
-		ipFileName:    ui.MakeState(""),
-		ipFilePath:    ui.MakeState(""),
-		ipStatus:      ui.MakeState("Настройки сканера"),
-		ipLog:         ui.MakeState(""),
-		ipScanning:    ui.MakeState(false),
-		workersText:   ui.MakeState("200"),
-		rpsText:       ui.MakeState("500"),
-		fixCam:        ui.MakeState(true),
-		snapCam:       ui.MakeState(true),
-		textCam:       ui.MakeState(true),
-		cloudFileName: ui.MakeState(""),
-		cloudFilePath: ui.MakeState(""),
-		crashStatus:   ui.MakeState("Ожидание ввода параметров..."),
-		crashLog:      ui.MakeState(""),
-		cloudScanning: ui.MakeState(false),
-		snapshots:     ui.MakeState([]snapCard{}),
-		snapTotal:     ui.MakeState(0),
-		editorText:    ui.MakeState(""),
-		channelText:   ui.MakeState("DahuCrush"),
-		customText:    ui.MakeState("kitchen\nthis room good"),
-		gradOn:        ui.MakeState(true),
-	}
+type appConfig struct {
+	CameraTextConfig
+	BackgroundRGB [3]int `json:"background_rgb"`
+	GradientRGB   [3]int `json:"gradient_rgb"`
+	Gradient      bool   `json:"gradient_enabled"`
 }
 
-func appendLog(st ui.State[string], line string) {
-	st.Update(func(cur string) string {
-		if len(cur) > 4000 {
-			cur = cur[len(cur)-3000:]
-		}
-		if cur == "" {
-			return line
-		}
-		return cur + "\n" + line
-	})
+type appState struct {
+	app ui.App
+
+	page   string
+	status string
+	log    string
+
+	ipFile      string
+	ipThreads   string
+	ipPort      string
+	ipFilter    string
+	includeFull bool
+	ipRunning   bool
+	ipCancel    context.CancelFunc
+
+	cloudFile    string
+	cloudWorkers string
+	cloudRPS     string
+	fixCam       bool
+	textCam      bool
+	snapCam      bool
+	cloudRunning bool
+	cloudCancel  context.CancelFunc
+
+	cameraChannel string
+	cameraLines   string
+	bgRGB         [3]string
+	grRGB         [3]string
+	gradient      bool
+
+	editorModel *ui.TextModel
+	textModel   *ui.TextModel
+
+	snapshots        []P2PScanResult
+	selectedSnapshot *P2PScanResult
+	mu               sync.Mutex
+	cfg              appConfig
+	cfgPath          string
 }
 
 func main() {
-	st := newState()
-	err := ui.Run("com.dahucrush.app", func(app ui.App) ui.RootView {
-		return ui.Root().
-			StyleSheet(modern.FromSettings(app.Settings())).
-			Windows(
-				ui.Window("main").
-					Title("DahuCrush").
-					Size(480, 620).
-					Content(buildRoot(app, st)),
-			)
-	})
-	if err != nil {
-		log.Fatal(err)
+	s := newAppState()
+	if err := ui.Run(appID, s.build); err != nil {
+		panic(err)
 	}
 }
 
-func buildRoot(app ui.App, st *appState) ui.View {
-	return ui.Build(func() ui.View {
-		switch st.page.Get() {
-		case pageScan:
-			return pageScanView(app, st)
-		case pageCrash:
-			return pageCrashView(app, st)
-		case pageEditor:
-			return pageEditorView(app, st)
-		case pageSettings:
-			return pageSettingsView(app, st)
-		default:
-			return pageMenuView(app, st)
-		}
-	})
+func newAppState() *appState {
+	cfg := loadAppConfig()
+	s := &appState{
+		page:          "menu",
+		status:        "Ожидание",
+		ipThreads:     "50",
+		ipPort:        "37777",
+		ipFilter:      "PAG, PAZ, PAJ",
+		cloudWorkers:  "200",
+		cloudRPS:      "500",
+		fixCam:        true,
+		textCam:       true,
+		snapCam:       true,
+		cameraChannel: cfg.Channel,
+		cameraLines:   strings.Join(cfg.Lines, "\n"),
+		gradient:      cfg.Gradient,
+		cfg:           cfg,
+		cfgPath:       configPath(),
+		editorModel:   ui.NewTextModel(""),
+		textModel:     ui.NewTextModel(""),
+	}
+	if s.cameraChannel == "" {
+		s.cameraChannel = "DahuCrush"
+	}
+	if cfg.BackgroundRGB == [3]int{} {
+		cfg.BackgroundRGB = [3]int{20, 20, 25}
+	}
+	if cfg.GradientRGB == [3]int{} {
+		cfg.GradientRGB = [3]int{35, 75, 125}
+	}
+	for i := range s.bgRGB {
+		s.bgRGB[i] = strconv.Itoa(cfg.BackgroundRGB[i])
+		s.grRGB[i] = strconv.Itoa(cfg.GradientRGB[i])
+	}
+	return s
 }
 
-func pageMenuView(app ui.App, st *appState) ui.View {
+func configPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "dahucrush-settings.json"
+	}
+	return filepath.Join(dir, "DahuCrush", "settings.json")
+}
+
+func loadAppConfig() appConfig {
+	cfg := appConfig{CameraTextConfig: CameraTextConfig{Channel: "DahuCrush", Lines: []string{"kitchen", "this room good"}}, BackgroundRGB: [3]int{20, 20, 25}, GradientRGB: [3]int{35, 75, 125}, Gradient: true}
+	data, err := os.ReadFile(configPath())
+	if err == nil {
+		_ = json.Unmarshal(data, &cfg)
+	}
+	return cfg
+}
+
+func (s *appState) saveConfig() {
+	s.cameraChannel = limitRunes(strings.TrimSpace(s.cameraChannel), 32)
+	s.cameraLines = strings.Join(splitLines(s.cameraLines, 5, 22), "\n")
+	s.cfg.Channel = s.cameraChannel
+	s.cfg.Lines = splitLines(s.cameraLines, 5, 22)
+	s.cfg.Gradient = s.gradient
+	for i := 0; i < 3; i++ {
+		s.cfg.BackgroundRGB[i] = parseRGB(s.bgRGB[i])
+		s.cfg.GradientRGB[i] = parseRGB(s.grRGB[i])
+	}
+	data, err := json.MarshalIndent(s.cfg, "", "  ")
+	if err != nil {
+		s.setStatus("Ошибка настроек: " + err.Error())
+		return
+	}
+	if err = os.MkdirAll(filepath.Dir(s.cfgPath), 0755); err == nil {
+		err = os.WriteFile(s.cfgPath, data, 0600)
+	}
+	if err != nil {
+		s.setStatus("Не удалось сохранить настройки: " + err.Error())
+	} else {
+		s.setStatus("Настройки сохранены")
+	}
+}
+
+func parseRGB(value string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || v < 0 || v > 255 {
+		return 50
+	}
+	return v
+}
+
+func splitLines(value string, maxLines, maxChars int) []string {
+	value = strings.ReplaceAll(value, "\r", "")
+	parts := strings.Split(value, "\n")
+	if len(parts) > maxLines {
+		parts = parts[:maxLines]
+	}
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		r := []rune(part)
+		if len(r) > maxChars {
+			part = string(r[:maxChars])
+		}
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func (s *appState) build(app ui.App) ui.RootView {
+	s.app = app
+	accent := color.NRGBA{
+		R: uint8(parseRGB(s.grRGB[0])),
+		G: uint8(parseRGB(s.grRGB[1])),
+		B: uint8(parseRGB(s.grRGB[2])),
+		A: 255,
+	}
+	content := s.buildPage()
+	background := color.NRGBA{R: uint8(parseRGB(s.bgRGB[0])), G: uint8(parseRGB(s.bgRGB[1])), B: uint8(parseRGB(s.bgRGB[2])), A: 255}
+	gradientEnd := color.NRGBA{R: uint8(parseRGB(s.grRGB[0])), G: uint8(parseRGB(s.grRGB[1])), B: uint8(parseRGB(s.grRGB[2])), A: 255}
+	backgroundPaint := ui.DrawingArea(func(p gui.Painter, size geometry.Size) {
+		brush := graphics.Brush(graphics.ColorOf(background))
+		if s.gradient {
+			brush = graphics.LinearGradient{Start: geometry.Point{X: 0, Y: 0}, End: geometry.Point{X: 0, Y: size.Height}, StartColor: graphics.ColorOf(background), EndColor: graphics.ColorOf(gradientEnd)}
+		}
+		p.FillRect(geometry.Rect(0, 0, size.Width, size.Height), brush)
+	}).MinSize(620, 520)
+	windowContent := ui.Overlay(backgroundPaint, ui.OverlayItem(content).Fill(true))
+	window := ui.Window(windowID).
+		Title("Android IronScan GUI").
+		Size(920, 760).
+		MinSize(620, 520).
+		Center(true).
+		Appearance(ui.WindowAppearanceDark).
+		OnDestroy(func() {
+			if s.ipCancel != nil {
+				s.ipCancel()
+			}
+			if s.cloudCancel != nil {
+				s.cloudCancel()
+			}
+		}).
+		Content(windowContent)
+	options := modern.Options{Dark: true, AccentColor: accent, FontFamily: app.Settings().FontFamily(), FontSize: 14}
+	rules := modern.Rules(options)
+	rules = append(rules, style.Name("window").BackgroundColor(background))
+	return ui.Root().StyleSheet(style.Sheet(rules...)).Windows(window)
+}
+
+func (s *appState) buildPage() ui.View {
+	header := ui.HBox(
+		ui.Label("DahuCrush").Style("heading"),
+		ui.Button("Главная").OnClick(func() { s.page = "menu"; s.app.RequestUpdate() }),
+		ui.Button("Настройки").OnClick(func() { s.page = "settings"; s.app.RequestUpdate() }),
+	).Spacing(10).Padding(10)
+	var body ui.View
+	switch s.page {
+	case "ip":
+		body = s.buildIPPage()
+	case "p2p":
+		body = s.buildP2PPage()
+	case "editor":
+		body = s.buildEditorPage()
+	case "settings":
+		body = s.buildSettingsPage()
+	case "snapshot":
+		body = s.buildSnapshotPage()
+	default:
+		body = s.buildMenuPage()
+	}
+	return ui.VBox(header, ui.ScrollView(body).Direction(ui.ScrollVertical)).Spacing(8).Padding(12).CrossAlign(layout.CrossStretch)
+}
+
+func (s *appState) buildMenuPage() ui.View {
 	return ui.VBox(
+		ui.Label("DahuCrush").Style("heading"),
+		ui.Label("Инструменты проверки и работы с камерами"),
+		ui.Button("1. Круш камер / P2P").OnClick(func() { s.page = "p2p"; s.app.RequestUpdate() }),
+		ui.Button("2. Скан префиксов из IP").OnClick(func() { s.page = "ip"; s.app.RequestUpdate() }),
+		ui.Button("3. Редактор текста").OnClick(func() { s.page = "editor"; s.app.RequestUpdate() }),
+		ui.Label(s.status),
+	).Spacing(14).Padding(20).CrossAlign(layout.CrossStretch)
+}
+
+func textField(label, value, placeholder string, changed func(string)) ui.View {
+	return ui.VBox(ui.Label(label), ui.TextInput().Text(value).Placeholder(placeholder).OnText(changed)).Spacing(4)
+}
+
+func (s *appState) buildIPPage() ui.View {
+	return ui.VBox(
+		ui.Label("Скан префиксов из айпи").Style("heading"),
+		ui.Label("Исходный файл: "+displayPath(s.ipFile)),
+		ui.Button("Выбрать TXT с IP").OnClick(s.chooseIPFile),
+		textField("Потоки (1–1000)", s.ipThreads, "50", func(v string) { s.ipThreads = v }),
+		textField("Порт по умолчанию", s.ipPort, "37777", func(v string) { s.ipPort = v }),
+		textField("Фильтр моделей", s.ipFilter, "PAG, PAZ, PAJ; пусто = все", func(v string) { s.ipFilter = v }),
+		ui.Button("Добавлять полные серийники: "+yesNo(s.includeFull)).OnClick(func() { s.includeFull = !s.includeFull; s.app.RequestUpdate() }),
+		ui.Button(ipButtonText(s.ipRunning)).Style(modern.Primary).OnClick(s.startIPScan),
+		ui.Label(s.status),
+		ui.Label("Логи"),
+		ui.ScrollView(ui.TextView().Model(s.textModel).ReadOnly(true)).Direction(ui.ScrollVertical).MinHeight(180),
+	).Spacing(10).CrossAlign(layout.CrossStretch)
+}
+
+func (s *appState) buildP2PPage() ui.View {
+	items := []ui.View{
+		ui.Label("Круш камер").Style("heading"),
+		ui.Label("Исходный файл: " + displayPath(s.cloudFile)),
+		ui.Button("Выбрать TXT").OnClick(s.chooseCloudFile),
+		textField("Воркеры", s.cloudWorkers, "200", func(v string) { s.cloudWorkers = v }),
+		textField("Лимит RPS", s.cloudRPS, "500", func(v string) { s.cloudRPS = v }),
+		ui.Button("Фикс камеры: " + yesNo(s.fixCam)).OnClick(func() { s.fixCam = !s.fixCam; s.app.RequestUpdate() }),
+		ui.Button("Кастомный OSD-текст: " + yesNo(s.textCam)).OnClick(func() { s.textCam = !s.textCam; s.app.RequestUpdate() }),
+		ui.Button("Снапшоты: " + yesNo(s.snapCam)).OnClick(func() { s.snapCam = !s.snapCam; s.app.RequestUpdate() }),
+		ui.Button(cloudButtonText(s.cloudRunning)).Style(modern.Primary).OnClick(s.startCloudScan),
+		ui.Label(s.status),
+		ui.Label("Логи"),
+		ui.ScrollView(ui.TextView().Model(s.textModel).ReadOnly(true)).Direction(ui.ScrollVertical).MinHeight(160),
+		ui.HBox(ui.Label(fmt.Sprintf("Камер со снимками: %d", len(s.snapshots))), ui.Button("Очистить снапы").OnClick(func() { s.snapshots = nil; s.app.RequestUpdate() })),
+	}
+	for i, snapshot := range s.snapshots {
+		res := snapshot
+		card := ui.VBox(
+			ui.Image(res.Snapshot).ContentSize(260, 150),
+			ui.Label(getCameraType(res.Serial)+" — "+res.Serial),
+			ui.Label(res.Details).WrapMode(ui.WrapWordChar),
+			ui.Button("Просмотр").OnClick(func() { s.selectedSnapshot = &res; s.page = "snapshot"; s.app.RequestUpdate() }),
+			ui.HBox(
+				ui.Button("Копировать SN").OnClick(func() { _ = s.app.Clipboard().SetText(res.Serial); s.addLog("SN скопирован: " + res.Serial) }),
+				ui.Button("Сохранить PNG").OnClick(func() { s.saveSnapshot(res) }),
+			),
+		).Spacing(6).Padding(8)
+		items = append(items, ui.Label(fmt.Sprintf("Снимок %d", i+1)), card)
+	}
+	return ui.VBox(items...).Spacing(10).CrossAlign(layout.CrossStretch)
+}
+
+func (s *appState) buildSnapshotPage() ui.View {
+	if s.selectedSnapshot == nil || s.selectedSnapshot.Snapshot == nil {
+		return ui.VBox(ui.Label("Снимок недоступен"), ui.Button("Назад").OnClick(func() { s.page = "p2p"; s.app.RequestUpdate() }))
+	}
+	res := *s.selectedSnapshot
+	return ui.VBox(
+		ui.Label("Просмотр снимка").Style("heading"),
+		ui.Image(res.Snapshot).ContentSize(760, 440),
+		ui.Label("SN: "+res.Serial),
+		ui.Label("Инфо: "+res.Details).WrapMode(ui.WrapWordChar),
 		ui.HBox(
-			ui.Label("DahuCrush"),
-			ui.Label("  "),
-			ui.Button("⚙").OnClick(func() {
-				st.page.Set(pageSettings)
-			}),
+			ui.Button("Копировать SN").OnClick(func() { _ = s.app.Clipboard().SetText(res.Serial) }),
+			ui.Button("Сохранить PNG").OnClick(func() { s.saveSnapshot(res) }),
+			ui.Button("Назад").OnClick(func() { s.page = "p2p"; s.app.RequestUpdate() }),
 		),
-		ui.Button("1. Круш камер").OnClick(func() {
-			st.page.Set(pageCrash)
-		}),
-		ui.Button("2. Скан префиксов из айпи").OnClick(func() {
-			st.page.Set(pageScan)
-		}),
-		ui.Button("3. Редактор текста").OnClick(func() {
-			st.page.Set(pageEditor)
-		}),
-	).Spacing(12).Padding(20)
+	).Spacing(10).CrossAlign(layout.CrossStretch)
 }
 
-func pageScanView(app ui.App, st *appState) ui.View {
-	startLabel := "Запуск Сканирования"
-	if st.ipScanning.Get() {
-		startLabel = "Остановить Сканирование"
-	}
-
+func (s *appState) buildEditorPage() ui.View {
 	return ui.VBox(
-		ui.Label("Скан префиксов из айпи"),
-		ui.Label("Исходный файл: "+orDash(st.ipFileName.Get())),
-		ui.Button("Выбрать файл с IP").OnClick(func() {
-			_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-				Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-			}, func(files []ui.FileAccess, err error) {
-				if err != nil || len(files) == 0 {
-					st.ipStatus.Set("Выбор файла отменен")
-					return
-				}
-				f := files[0]
-				path, _ := f.LocalPath()
-				name := f.Name()
-				_ = f.Close()
-				st.ipFilePath.Set(path)
-				st.ipFileName.Set(name)
-				st.ipStatus.Set("Выбран файл: " + name)
-				st.ipLog.Set("Файл целей успешно загружен.\n")
-			})
-		}),
-		formRow("Потоки (Threads):", ui.TextInput().BindText(st.threadsText)),
-		formRow("Порт по умолчанию:", ui.TextInput().BindText(st.portText)),
-		formRow("Фильтр моделей:", ui.TextInput().BindText(st.filterText)),
-		formRow("Полные серийники?:", toggleBtn(st.ruleFullSN)),
-		ui.Button(startLabel).OnClick(func() {
-			startOrStopIPScan(app, st)
-		}),
-		ui.Label(st.ipStatus.Get()),
-		ui.TextView().BindText(st.ipLog),
-		ui.Button("Назад в меню").OnClick(func() {
-			st.page.Set(pageMenu)
-		}),
-	).Spacing(8).Padding(16)
+		ui.Label("Редактор текста").Style("heading"),
+		ui.TextView().Model(s.editorModel).WrapMode(ui.WrapWordChar).MinHeight(360),
+		ui.HBox(
+			ui.Button("Импорт TXT").OnClick(s.importText),
+			ui.Button("Скачать TXT").Style(modern.Primary).OnClick(s.exportText),
+		),
+	).Spacing(10).CrossAlign(layout.CrossStretch)
 }
 
-func startOrStopIPScan(app ui.App, st *appState) {
-	st.ipScanMu.Lock()
-	defer st.ipScanMu.Unlock()
+func (s *appState) buildSettingsPage() ui.View {
+	return ui.VBox(
+		ui.Label("Настройки").Style("heading"),
+		ui.Label("Фон RGB (R, G, B)"),
+		ui.HBox(textField("R", s.bgRGB[0], "20", func(v string) { s.bgRGB[0] = v }), textField("G", s.bgRGB[1], "20", func(v string) { s.bgRGB[1] = v }), textField("B", s.bgRGB[2], "25", func(v string) { s.bgRGB[2] = v })),
+		ui.Label("Цвет акцента / второй цвет градиента RGB"),
+		ui.HBox(textField("R", s.grRGB[0], "35", func(v string) { s.grRGB[0] = v }), textField("G", s.grRGB[1], "75", func(v string) { s.grRGB[1] = v }), textField("B", s.grRGB[2], "125", func(v string) { s.grRGB[2] = v })),
+		ui.Button("Градиент: "+yesNo(s.gradient)).OnClick(func() { s.gradient = !s.gradient; s.saveConfig(); s.app.RequestUpdate() }),
+		ui.Label("Имя канала (до 32 символов)"),
+		ui.TextInput().Text(s.cameraChannel).Placeholder("DahuCrush").OnText(func(v string) { s.cameraChannel = limitRunes(v, 32) }),
+		ui.Label("Кастомный текст — до 5 строк по 22 символа"),
+		ui.TextView().Text(s.cameraLines).WrapMode(ui.WrapWordChar).MinHeight(120).OnText(func(v string) { s.cameraLines = v }),
+		ui.Button("Сохранить настройки").Style(modern.Primary).OnClick(func() { s.saveConfig(); s.app.RequestUpdate() }),
+		ui.Label("Настройки сохраняются в settings.json в каталоге конфигурации пользователя."),
+	).Spacing(10).CrossAlign(layout.CrossStretch)
+}
 
-	if st.ipScanning.Get() {
-		if st.cancelIPScan != nil {
-			st.cancelIPScan()
+func (s *appState) chooseIPFile() {
+	err := s.app.FileDialog().OpenFile(windowID, ui.DialogOptions{Title: "Выбрать файл с IP", Filters: []ui.FileFilter{{Name: "Text files", Extensions: []string{"txt"}}}}, func(files []ui.FileAccess, err error) {
+		if err != nil {
+			s.setStatus(err.Error())
+			return
 		}
-		st.ipStatus.Set("Остановка сканирования...")
-		appendLog(st.ipLog, "Запрос на отмену отправлен.")
-		return
-	}
-
-	path := st.ipFilePath.Get()
-	if path == "" {
-		st.ipStatus.Set("Сначала выберите файл с IP!")
-		return
-	}
-
-	data, err := os.ReadFile(path)
+		if len(files) == 0 {
+			return
+		}
+		path, pathErr := files[0].LocalPath()
+		_ = files[0].Close()
+		if pathErr != nil {
+			s.setStatus(pathErr.Error())
+			return
+		}
+		s.ipFile = path
+		s.setStatus("Выбран файл: " + filepath.Base(path))
+		s.app.RequestUpdate()
+	})
 	if err != nil {
-		st.ipStatus.Set("Не удалось прочитать файл")
-		appendLog(st.ipLog, err.Error())
+		s.setStatus(err.Error())
+	}
+}
+
+func (s *appState) chooseCloudFile() {
+	err := s.app.FileDialog().OpenFile(windowID, ui.DialogOptions{Title: "Выбрать исходный TXT", Filters: []ui.FileFilter{{Name: "Text files", Extensions: []string{"txt"}}}}, func(files []ui.FileAccess, err error) {
+		if err != nil {
+			s.setStatus(err.Error())
+			return
+		}
+		if len(files) == 0 {
+			return
+		}
+		path, pathErr := files[0].LocalPath()
+		_ = files[0].Close()
+		if pathErr != nil {
+			s.setStatus(pathErr.Error())
+			return
+		}
+		s.cloudFile = path
+		s.setStatus("Выбран файл: " + filepath.Base(path))
+		s.app.RequestUpdate()
+	})
+	if err != nil {
+		s.setStatus(err.Error())
+	}
+}
+
+func (s *appState) saveDialog(title, defaultName string, done func(string)) {
+	err := s.app.FileDialog().SaveFile(windowID, ui.DialogOptions{Title: title, DefaultName: defaultName}, func(files []ui.FileAccess, err error) {
+		if err != nil {
+			s.setStatus(err.Error())
+			return
+		}
+		if len(files) == 0 {
+			return
+		}
+		path, pathErr := files[0].LocalPath()
+		if pathErr != nil {
+			_ = files[0].Close()
+			s.setStatus(pathErr.Error())
+			return
+		}
+		go func(access ui.FileAccess) { defer access.Close(); done(path) }(files[0])
+	})
+	if err != nil {
+		s.setStatus(err.Error())
+	}
+}
+
+func (s *appState) startIPScan() {
+	if s.ipRunning {
+		if s.ipCancel != nil {
+			s.ipCancel()
+		}
+		s.setStatus("Остановка сканирования...")
 		return
 	}
-
-	concurrency, _ := strconv.Atoi(strings.TrimSpace(st.threadsText.Get()))
-	if concurrency < 1 {
-		concurrency = 50
+	if s.ipFile == "" {
+		s.setStatus("Сначала выберите файл с IP")
+		return
 	}
-	if concurrency > 1000 {
-		concurrency = 1000
+	data, err := os.ReadFile(s.ipFile)
+	if err != nil {
+		s.setStatus("Ошибка чтения файла: " + err.Error())
+		return
 	}
-	basePort, _ := strconv.Atoi(strings.TrimSpace(st.portText.Get()))
-	if basePort <= 0 || basePort > 65535 {
-		basePort = 37777
+	threads, _ := strconv.Atoi(strings.TrimSpace(s.ipThreads))
+	if threads < 1 {
+		threads = 50
 	}
-
-	var allowed []string
-	for _, p := range strings.Split(st.filterText.Get(), ",") {
-		if c := strings.TrimSpace(p); c != "" {
-			allowed = append(allowed, strings.ToUpper(c))
+	if threads > 1000 {
+		threads = 1000
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(s.ipPort))
+	if port < 1 || port > 65535 {
+		port = 37777
+	}
+	var models []string
+	for _, p := range strings.Split(s.ipFilter, ",") {
+		if p = strings.ToUpper(strings.TrimSpace(p)); p != "" {
+			models = append(models, p)
 		}
 	}
-
-	clean := strings.ReplaceAll(string(data), "\r", "")
-	lines := strings.Split(clean, "\n")
 	var targets []string
-	for i, line := range lines {
+	for i, line := range strings.Split(strings.ReplaceAll(string(data), "\r", ""), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		parsed := parseTargetStub(line)
-		if len(parsed) == 0 {
-			appendLog(st.ipLog, fmt.Sprintf("Строка %d пропущена: %s", i+1, line))
-			continue
-		}
-		for _, p := range parsed {
-			p = strings.TrimSpace(p)
-			if p == "" {
+		for _, parsed := range ParseTarget(line) {
+			parsed = strings.TrimSpace(parsed)
+			if parsed == "" {
 				continue
 			}
-			if _, _, err := net.SplitHostPort(p); err == nil {
-				targets = append(targets, p)
+			if _, _, e := net.SplitHostPort(parsed); e == nil {
+				targets = append(targets, parsed)
 			} else {
-				targets = append(targets, net.JoinHostPort(p, strconv.Itoa(basePort)))
+				targets = append(targets, net.JoinHostPort(parsed, strconv.Itoa(port)))
 			}
 		}
+		_ = i
 	}
-
-	appendLog(st.ipLog, fmt.Sprintf("Найдено: %d", len(targets)))
 	if len(targets) == 0 {
-		st.ipStatus.Set("Валидные IP не найдены")
+		s.setStatus("Валидные IP не найдены")
 		return
 	}
-
-	_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
-		DefaultName: "prefixes.txt",
-		Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-	}, func(files []ui.FileAccess, err error) {
-		if err != nil || len(files) == 0 {
-			st.ipStatus.Set("Сохранение результатов отменено")
+	includeFull := s.includeFull
+	s.saveDialog("Сохранить результаты", "prefixes.txt", func(outPath string) {
+		out, e := os.Create(outPath)
+		if e != nil {
+			s.setStatus("Ошибка создания файла: " + e.Error())
 			return
 		}
-		out := files[0]
-		outPath, _ := out.LocalPath()
-		_ = out.Close()
-
+		defer out.Close()
 		ctx, cancel := context.WithCancel(context.Background())
-		st.cancelIPScan = cancel
-		st.ipScanning.Set(true)
-		st.ipStatus.Set(fmt.Sprintf("Сканирование %d целей...", len(targets)))
-		appendLog(st.ipLog, "Выходной файл подтвержден.")
-
-		go func() {
-			defer func() {
-				st.ipScanning.Set(false)
-				st.cancelIPScan = nil
-			}()
-
-			f, err := os.Create(outPath)
-			if err != nil {
-				st.ipStatus.Set("Ошибка создания файла: " + err.Error())
+		defer cancel()
+		s.app.Post(func() {
+			s.ipCancel = cancel
+			s.ipRunning = true
+			s.status = fmt.Sprintf("Сканирование %d целей...", len(targets))
+			s.app.RequestUpdate()
+		})
+		var success uint64
+		LogHook = func(checked, found, total uint64) {
+			pct := 0.0
+			if total > 0 {
+				pct = float64(checked) * 100 / float64(total)
+			}
+			s.setStatus(fmt.Sprintf("Прогресс: %.1f%% (%d/%d) | Найдено: %d", pct, checked, total, found))
+		}
+		opts := Options{Targets: targets, Port: port, Timeout: 2 * time.Second, Concurrency: threads, Retries: 1, Seed: 0}
+		scanErr := Run(ctx, opts, func(res Result) {
+			if !res.Ok() {
 				return
 			}
-			defer f.Close()
-
-			var success uint64
-			_ = runScanStub(ctx, targets, basePort, concurrency, func(serial, model, target string) {
-				if len(allowed) > 0 {
-					ok := false
-					su := strings.ToUpper(serial)
-					for _, a := range allowed {
-						if strings.Contains(su, a) {
-							ok = true
-							break
-						}
-					}
-					if !ok {
-						return
+			serialUpper := strings.ToUpper(res.Serial)
+			if len(models) > 0 {
+				matched := false
+				for _, model := range models {
+					if strings.Contains(serialUpper, model) {
+						matched = true
+						break
 					}
 				}
-				final := serial
-				if !st.ruleFullSN.Get() && len(final) > 10 {
-					final = final[:10]
+				if !matched {
+					return
 				}
-				atomic.AddUint64(&success, 1)
-				appendLog(st.ipLog, fmt.Sprintf("[FOUND] %s -> %s (%s)", target, final, model))
-				_, _ = f.WriteString(final + "\n")
-			}, func(checked, hit, total uint64) {
-				pct := 0.0
-				if total > 0 {
-					pct = float64(checked) / float64(total) * 100
-				}
-				st.ipStatus.Set(fmt.Sprintf("Прогресс: %.2f%% (%d / %d) | Найдено: %d",
-					pct, checked, total, hit))
-			})
-
-			if ctx.Err() == context.Canceled {
-				st.ipStatus.Set("Сканирование остановлено")
-				appendLog(st.ipLog, "Сканирование принудительно прервано.")
-			} else {
-				n := atomic.LoadUint64(&success)
-				st.ipStatus.Set(fmt.Sprintf("Найдено устройств: %d", n))
-				appendLog(st.ipLog, fmt.Sprintf("Сканирование полностью завершено. Найдено: %d", n))
 			}
-		}()
+			serial := res.Serial
+			if !includeFull && len(serial) > 10 {
+				serial = serial[:10]
+			}
+			atomic.AddUint64(&success, 1)
+			s.addLog(fmt.Sprintf("[FOUND] %s -> %s (%s)", res.Target, serial, res.Model))
+			_, _ = fmt.Fprintln(out, serial)
+		})
+		wasCanceled := ctx.Err() == context.Canceled
+		s.app.Post(func() {
+			s.ipRunning = false
+			s.ipCancel = nil
+			if scanErr != nil && !wasCanceled {
+				s.status = "Ошибка: " + scanErr.Error()
+			} else if wasCanceled {
+				s.status = "Сканирование остановлено"
+			} else {
+				s.status = fmt.Sprintf("Готово. Найдено устройств: %d", atomic.LoadUint64(&success))
+			}
+			s.app.RequestUpdate()
+		})
 	})
 }
 
-func pageCrashView(app ui.App, st *appState) ui.View {
-	startLabel := "Запустить Скан"
-	if st.cloudScanning.Get() {
-		startLabel = "Остановить Скан"
-	}
-
-	cards := make([]ui.View, 0, len(st.snapshots.Get()))
-	for _, c := range st.snapshots.Get() {
-		card := c
-		cards = append(cards, ui.VBox(
-			ui.Label(getCameraType(card.Serial)),
-			ui.Label("SN: "+card.Serial),
-			ui.Label("Инфо: "+card.Details),
-			ui.HBox(
-				ui.Button("Копировать SN").OnClick(func() {
-					_ = app.Clipboard().SetText(card.Serial)
-					appendLog(st.crashLog, "SN скопирован: "+card.Serial)
-				}),
-				ui.Button("Сохранить снап").OnClick(func() {
-					if card.Img == nil {
-						return
-					}
-					_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
-						DefaultName: card.Serial + ".png",
-						Filters:     []ui.FileFilter{{Name: "PNG", Extensions: []string{"png"}}},
-					}, func(files []ui.FileAccess, err error) {
-						if err != nil || len(files) == 0 {
-							return
-						}
-						path, _ := files[0].LocalPath()
-						_ = files[0].Close()
-						f, e := os.Create(path)
-						if e != nil {
-							return
-						}
-						_ = png.Encode(f, card.Img)
-						_ = f.Close()
-						appendLog(st.crashLog, "Фото сохранено: "+card.Serial)
-					})
-				}),
-			),
-		).Padding(8))
-	}
-
-	children := []ui.View{
-		ui.Label("Круш камер"),
-		formRow("Воркеры (Сокеты):", ui.TextInput().BindText(st.workersText)),
-		formRow("Лимит RPS:", ui.TextInput().BindText(st.rpsText)),
-		formRow("Фикс каму?:", toggleBtn(st.fixCam)),
-		formRow("Снапы?:", toggleBtn(st.snapCam)),
-		formRow("Кастомний текст?:", toggleBtn(st.textCam)),
-		ui.Label("Файл: "+orDash(st.cloudFileName.Get())),
-		ui.Button("Выбрать файл").OnClick(func() {
-			_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-				Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-			}, func(files []ui.FileAccess, err error) {
-				if err != nil || len(files) == 0 {
-					st.crashStatus.Set("Выбор файла отменен")
-					return
-				}
-				path, _ := files[0].LocalPath()
-				name := files[0].Name()
-				_ = files[0].Close()
-				st.cloudFilePath.Set(path)
-				st.cloudFileName.Set(name)
-				st.crashStatus.Set("Выбран файл: " + name)
-			})
-		}),
-		ui.Button(startLabel).OnClick(func() {
-			startOrStopCloudScan(app, st)
-		}),
-		ui.Label(st.crashStatus.Get()),
-		ui.TextView().BindText(st.crashLog),
-		ui.Label(fmt.Sprintf("Снапов: %d", st.snapTotal.Get())),
-		ui.Button("Очистить снапы").OnClick(func() {
-			st.snapshots.Set(nil)
-			st.snapTotal.Set(0)
-		}),
-	}
-	children = append(children, cards...)
-	children = append(children, ui.Button("Назад в меню").OnClick(func() {
-		st.page.Set(pageMenu)
-	}))
-
-	return ui.VBox(children...).Spacing(8).Padding(16)
-}
-
-func startOrStopCloudScan(app ui.App, st *appState) {
-	st.cloudMu.Lock()
-	defer st.cloudMu.Unlock()
-
-	if st.cloudScanning.Get() {
-		if st.cancelCloud != nil {
-			st.cancelCloud()
+func (s *appState) startCloudScan() {
+	if s.cloudRunning {
+		if s.cloudCancel != nil {
+			s.cloudCancel()
 		}
-		st.crashStatus.Set("Остановка сканирования")
-		appendLog(st.crashLog, "Запрос на отмену отправлен.")
+		s.setStatus("Остановка сканирования...")
 		return
 	}
-
-	path := st.cloudFilePath.Get()
-	if path == "" {
-		st.crashStatus.Set("Сначала выберите исходный файл!")
+	if s.cloudFile == "" {
+		s.setStatus("Сначала выберите исходный файл")
 		return
 	}
-
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(s.cloudFile)
 	if err != nil {
-		st.crashStatus.Set("Не удалось прочитать исходный файл: " + err.Error())
+		s.setStatus("Ошибка чтения файла: " + err.Error())
 		return
 	}
-
-	workers, _ := strconv.Atoi(strings.TrimSpace(st.workersText.Get()))
-	if workers < 1 {
-		workers = 50
-	}
-	rps, _ := strconv.Atoi(strings.TrimSpace(st.rpsText.Get()))
-	if rps < 1 {
-		rps = 100
-	}
-
 	clean := strings.ReplaceAll(string(data), "\r", "")
-	lines := strings.Split(clean, "\n")
 	var sample string
-	var total int
-	for _, line := range lines {
+	valid := 0
+	for _, line := range strings.Split(clean, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.HasPrefix(line, "#") {
-			total++
+			valid++
 			if sample == "" {
 				sample = line
 			}
 		}
 	}
-	if total == 0 {
-		st.crashStatus.Set("Выбранный файл пуст!")
+	if valid == 0 {
+		s.setStatus("Выбранный файл пуст")
 		return
 	}
-
-	isSerials := len(sample) >= 13
-	defaultName := "serials.txt"
-	if isSerials {
-		defaultName = "crushed.txt"
+	workers, _ := strconv.Atoi(s.cloudWorkers)
+	if workers < 1 {
+		workers = 50
 	}
-
-	_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
-		DefaultName: defaultName,
-		Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-	}, func(files []ui.FileAccess, err error) {
-		if err != nil || len(files) == 0 {
-			st.crashStatus.Set("Сохранение отменено")
+	rps, _ := strconv.Atoi(s.cloudRPS)
+	if rps < 1 {
+		rps = 100
+	}
+	if len(sample) >= 13 {
+		snap, fix, customText := s.snapCam, s.fixCam, s.textCam
+		cameraConfig := CameraTextConfig{Channel: s.cameraChannel, Lines: splitLines(s.cameraLines, 5, 22)}
+		s.saveDialog("Сохранить P2P результаты", "crushed.txt", func(outPath string) { s.runP2P(clean, outPath, workers, valid, snap, fix, customText, cameraConfig) })
+	} else {
+		if len(sample) != 10 {
+			s.setStatus("Для скана префикса требуется серийник длиной 10 символов")
 			return
 		}
-		outPath, _ := files[0].LocalPath()
+		s.saveDialog("Сохранить найденные серийники", "serials.txt", func(outPath string) { s.runCloudPrefix(sample, outPath, workers, rps) })
+	}
+}
+
+func (s *appState) runP2P(fileContent, outPath string, workers, total int, getSnapshots, isFixCam, isTextCam bool, cameraConfig CameraTextConfig) {
+	out, err := os.Create(outPath)
+	if err != nil {
+		s.setStatus("Ошибка создания файла: " + err.Error())
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.app.Post(func() {
+		s.cloudRunning = true
+		s.cloudCancel = cancel
+		s.status = "Проверка P2P запущена"
+		s.app.RequestUpdate()
+	})
+	go func() {
+		defer out.Close()
+		defer cancel()
+		defer s.app.Post(func() { s.cloudRunning = false; s.cloudCancel = nil; s.app.RequestUpdate() })
+		moduleChan := make(chan P2PScanResult, 100)
+		err := StartP2PModuleScan(ctx, strings.NewReader(fileContent), workers, 6*time.Second, moduleChan, getSnapshots, isFixCam, isTextCam, cameraConfig)
+		if err != nil {
+			s.setStatus("Ошибка модуля: " + err.Error())
+			return
+		}
+		count := 0
+		var idx int64
+		for res := range moduleChan {
+			idx = atomic.AddInt64(&idx, 1)
+			if res.Snapshot != nil {
+				s.app.Post(func() { s.snapshots = append(s.snapshots, res); s.app.RequestUpdate() })
+			}
+			if res.Vulnerable {
+				count++
+				_, _ = fmt.Fprintf(out, "%s;%s;%s\n", res.Serial, res.Status, res.Details)
+				s.addLog(fmt.Sprintf("[%s] %s | %s", res.Status, res.Serial, res.Details))
+			}
+			if idx%10 == 0 || int(idx) == total {
+				s.setStatus(fmt.Sprintf("Прогресс: %d/%d | Найдено: %d", idx, total, count))
+			}
+		}
+		if ctx.Err() == context.Canceled {
+			s.setStatus("Остановлено пользователем")
+		} else {
+			s.setStatus(fmt.Sprintf("P2P завершён. Сохранено: %d", count))
+		}
+	}()
+}
+
+func (s *appState) runCloudPrefix(sample, outPath string, workers, rps int) {
+	out, err := os.Create(outPath)
+	if err != nil {
+		s.setStatus("Ошибка создания файла: " + err.Error())
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.app.Post(func() {
+		s.cloudRunning = true
+		s.cloudCancel = cancel
+		s.status = "Сканирование запущено"
+		s.app.RequestUpdate()
+	})
+	go func() {
+		defer out.Close()
+		defer cancel()
+		defer s.app.Post(func() { s.cloudRunning = false; s.cloudCancel = nil; s.app.RequestUpdate() })
+		stats, err := ScanCloudPrefix(ctx, sample, workers, rps, func(serial string) {
+			_, _ = fmt.Fprintln(out, serial)
+			s.addLog("Найдена камера: " + serial)
+		}, func(checked, found, total uint64) {
+			pct := 0.0
+			if total > 0 {
+				pct = float64(checked) * 100 / float64(total)
+			}
+			s.setStatus(fmt.Sprintf("Прогресс: %.1f%% (%d/%d) | Найдено: %d", pct, checked, total, found))
+		})
+		if ctx.Err() == context.Canceled {
+			s.setStatus("Сканирование прервано")
+		} else if err != nil {
+			s.setStatus("Ошибка: " + err.Error())
+		} else {
+			s.setStatus(fmt.Sprintf("Готово. Проверено: %d, найдено: %d", stats.TotalSent, stats.TotalHits))
+		}
+	}()
+}
+
+func (s *appState) saveSnapshot(res P2PScanResult) {
+	if res.Snapshot == nil {
+		return
+	}
+	s.saveDialog("Сохранить снимок", safeFileName(res.Serial)+".png", func(path string) {
+		f, err := os.Create(path)
+		if err != nil {
+			s.setStatus(err.Error())
+			return
+		}
+		err = png.Encode(f, res.Snapshot)
+		closeErr := f.Close()
+		if err != nil {
+			s.setStatus("Ошибка PNG: " + err.Error())
+		} else if closeErr != nil {
+			s.setStatus(closeErr.Error())
+		} else {
+			s.setStatus("Снимок сохранён: " + path)
+		}
+	})
+}
+
+func (s *appState) importText() {
+	err := s.app.FileDialog().OpenFile(windowID, ui.DialogOptions{Title: "Импортировать текст", Filters: []ui.FileFilter{{Name: "Text files", Extensions: []string{"txt"}}}}, func(files []ui.FileAccess, err error) {
+		if err != nil {
+			s.setStatus(err.Error())
+			return
+		}
+		if len(files) == 0 {
+			return
+		}
+		path, e := files[0].LocalPath()
 		_ = files[0].Close()
+		if e != nil {
+			s.setStatus(e.Error())
+			return
+		}
+		data, e := os.ReadFile(path)
+		if e != nil {
+			s.setStatus(e.Error())
+			return
+		}
+		s.editorModel = ui.NewTextModel(string(data))
+		s.setStatus("Текст импортирован")
+		s.app.RequestUpdate()
+	})
+	if err != nil {
+		s.setStatus(err.Error())
+	}
+}
 
-		ctx, cancel := context.WithCancel(context.Background())
-		st.cancelCloud = cancel
-		st.cloudScanning.Set(true)
-
-		go func() {
-			defer func() {
-				st.cloudScanning.Set(false)
-				st.cancelCloud = nil
-			}()
-
-			out, err := os.Create(outPath)
-			if err != nil {
-				st.crashStatus.Set("Ошибка: " + err.Error())
-				return
-			}
-			defer out.Close()
-
-			if isSerials {
-				st.crashStatus.Set("Крушим камеры")
-				st.crashLog.Set("Файл имеет серийники\n")
-				ch := make(chan p2pResult, 100)
-				go func() {
-					_ = startP2PStub(ctx, strings.NewReader(clean), workers, 6*time.Second, ch,
-						st.snapCam.Get(), st.fixCam.Get(), st.textCam.Get(),
-						st.channelText.Get(), strings.Split(st.customText.Get(), "\n"))
-					close(ch)
-				}()
-				var idx int64
-				vuln := 0
-				for res := range ch {
-					n := atomic.AddInt64(&idx, 1)
-					if res.Snapshot != nil {
-						st.snapshots.Update(func(cur []snapCard) []snapCard {
-							return append(cur, snapCard{Serial: res.Serial, Details: res.Details, Img: res.Snapshot})
-						})
-						st.snapTotal.Update(func(v int) int { return v + 1 })
-					}
-					if res.Vulnerable {
-						vuln++
-						appendLog(st.crashLog, fmt.Sprintf("[%s] Serial: %s | %s", res.Status, res.Serial, res.Details))
-						_, _ = out.WriteString(fmt.Sprintf("%s;%s;%s\n", res.Serial, res.Status, res.Details))
-					}
-					if n%10 == 0 || int(n) == total {
-						pct := float64(n) / float64(total) * 100
-						st.crashStatus.Set(fmt.Sprintf("Прогресс: %.2f%% (%d / %d) | Найдено: %d",
-							pct, n, total, vuln))
-					}
-				}
-				if ctx.Err() == context.Canceled {
-					st.crashStatus.Set("Остановлено пользователем")
-				} else {
-					st.crashStatus.Set("P2P Скан завершен!")
-					appendLog(st.crashLog, fmt.Sprintf("Проверка окончена. Сохранено: %d.", vuln))
-				}
-			} else {
-				if len(sample) != 10 {
-					st.crashStatus.Set("Для скана префикса должен быть 10 символов!")
-					return
-				}
-				st.crashStatus.Set("Сканирование запущено...")
-				st.crashLog.Set("Выходной файл создан\n")
-				sent, hits, err := scanCloudStub(ctx, sample, workers, rps, func(serial string) {
-					appendLog(st.crashLog, "Найдена камера: "+serial)
-					_, _ = out.WriteString(serial + "\n")
-				}, func(checked, success, total uint64) {
-					pct := 0.0
-					if total > 0 {
-						pct = float64(checked) / float64(total) * 100
-					}
-					st.crashStatus.Set(fmt.Sprintf("Прогресс: %.2f%% (%d / %d) | Найдено: %d",
-						pct, checked, total, success))
-				})
-				if ctx.Err() == context.Canceled {
-					st.crashStatus.Set("Сканирование прервано")
-				} else if err != nil {
-					st.crashStatus.Set("Ошибка запуска сканера!")
-					appendLog(st.crashLog, err.Error())
-				} else {
-					st.crashStatus.Set("Готово!")
-					appendLog(st.crashLog, fmt.Sprintf("Проверено: %d, Живых: %d", sent, hits))
-				}
-			}
-		}()
+func (s *appState) exportText() {
+	s.saveDialog("Скачать текст", "TxtData.txt", func(path string) {
+		// The model is read on the UI thread before the background write.
+		var content string
+		s.app.Sync(func() { content = s.editorModel.Text() })
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			s.setStatus("Ошибка сохранения: " + err.Error())
+		} else {
+			s.setStatus("Файл сохранён: " + path)
+		}
 	})
 }
 
-func pageEditorView(app ui.App, st *appState) ui.View {
-	return ui.VBox(
-		ui.TextView().BindText(st.editorText),
-		ui.HBox(
-			ui.Button("Назад в меню").OnClick(func() { st.page.Set(pageMenu) }),
-			ui.Button("Импортировать файл").OnClick(func() {
-				_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-					Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-				}, func(files []ui.FileAccess, err error) {
-					if err != nil || len(files) == 0 {
-						return
-					}
-					path, _ := files[0].LocalPath()
-					_ = files[0].Close()
-					b, e := os.ReadFile(path)
-					if e != nil {
-						return
-					}
-					st.editorText.Set(string(b))
-				})
-			}),
-			ui.Button("Скачать файл").OnClick(func() {
-				_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
-					DefaultName: "TxtData.txt",
-					Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
-				}, func(files []ui.FileAccess, err error) {
-					if err != nil || len(files) == 0 {
-						return
-					}
-					path, _ := files[0].LocalPath()
-					_ = files[0].Close()
-					_ = os.WriteFile(path, []byte(st.editorText.Get()), 0o644)
-				})
-			}),
-		).Spacing(8),
-	).Spacing(8).Padding(16)
-}
-
-func pageSettingsView(app ui.App, st *appState) ui.View {
-	return ui.VBox(
-		ui.Label("Settings"),
-		formRow("Градиент:", toggleBtn(st.gradOn)),
-		ui.Label("Имя канала (макс 32)"),
-		ui.TextInput().BindText(st.channelText),
-		ui.Label("Кастомний текст (макс 5×22)"),
-		ui.TextView().BindText(st.customText),
-		ui.Button("Сохранить Текст").OnClick(func() {
-			ch := []rune(strings.TrimSpace(st.channelText.Get()))
-			if len(ch) > 32 {
-				ch = ch[:32]
-			}
-			st.channelText.Set(string(ch))
-			lines := strings.Split(strings.ReplaceAll(st.customText.Get(), "\r", ""), "\n")
-			if len(lines) > 5 {
-				lines = lines[:5]
-			}
-			for i, l := range lines {
-				r := []rune(strings.TrimSpace(l))
-				if len(r) > 22 {
-					r = r[:22]
-				}
-				lines[i] = string(r)
-			}
-			st.customText.Set(strings.Join(lines, "\n"))
-		}),
-		ui.Button("Назад").OnClick(func() { st.page.Set(pageMenu) }),
-	).Spacing(10).Padding(16)
-}
-
-func formRow(label string, child ui.View) ui.View {
-	return ui.HBox(
-		ui.Label(label),
-		child,
-	).Spacing(8)
-}
-
-func toggleBtn(s ui.State[bool]) ui.View {
-	label := "Нет"
-	if s.Get() {
-		label = "Да"
+func (s *appState) setStatus(value string) {
+	if s.app == nil {
+		s.status = value
+		return
 	}
-	return ui.Button(label).OnClick(func() {
-		s.Update(func(v bool) bool { return !v })
+	s.app.Post(func() { s.status = value; s.app.RequestUpdate() })
+}
+
+func (s *appState) addLog(value string) {
+	if s.app == nil {
+		return
+	}
+	s.app.Post(func() {
+		s.mu.Lock()
+		if len(s.log) > 12000 {
+			s.log = s.log[len(s.log)-9000:]
+		}
+		if s.log == "" {
+			s.log = value
+		} else {
+			s.log += "\n" + value
+		}
+		text := s.log
+		s.mu.Unlock()
+		s.textModel = ui.NewTextModel(text)
+		s.app.RequestUpdate()
 	})
 }
 
-func orDash(s string) string {
-	if s == "" {
-		return "—"
+func displayPath(path string) string {
+	if path == "" {
+		return "не выбран"
 	}
-	return s
+	return filepath.Base(path)
+}
+func yesNo(v bool) string {
+	if v {
+		return "Да"
+	}
+	return "Нет"
+}
+func ipButtonText(running bool) string {
+	if running {
+		return "Остановить сканирование"
+	}
+	return "Запуск сканирования"
+}
+func cloudButtonText(running bool) string {
+	if running {
+		return "Остановить скан"
+	}
+	return "Запустить скан"
+}
+func limitRunes(v string, n int) string {
+	r := []rune(v)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return v
+}
+func safeFileName(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "snapshot"
+	}
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
+			return '_'
+		}
+		return r
+	}, v)
 }
 
 func getCameraType(serial string) string {
-	s := strings.ToUpper(strings.TrimSpace(serial))
+	serial = strings.ToUpper(strings.TrimSpace(serial))
 	switch {
-	case strings.Contains(s, "PAZ"):
+	case strings.Contains(serial, "PAZ"):
 		return "Регистратор"
-	case strings.Contains(s, "PAJ"):
+	case strings.Contains(serial, "PAJ"):
 		return "Домофон"
-	case strings.Contains(s, "PAG"):
+	case strings.Contains(serial, "PAG"):
 		return "Камера/ПВЗ"
 	default:
 		return "Камера?"
 	}
-}
-
-func parseTargetStub(line string) []string {
-	return []string{line}
-}
-
-func runScanStub(
-	ctx context.Context,
-	targets []string,
-	port, concurrency int,
-	onHit func(serial, model, target string),
-	onProg func(checked, hit, total uint64),
-) error {
-	total := uint64(len(targets))
-	for i, t := range targets {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		onProg(uint64(i+1), 0, total)
-		_ = t
-		time.Sleep(5 * time.Millisecond)
-	}
-	return nil
-}
-
-type p2pResult struct {
-	Serial     string
-	Status     string
-	Details    string
-	Vulnerable bool
-	Snapshot   image.Image
-}
-
-func startP2PStub(
-	ctx context.Context,
-	r io.Reader,
-	workers int,
-	timeout time.Duration,
-	out chan<- p2pResult,
-	getSnap, fix, text bool,
-	channel string,
-	lines []string,
-) error {
-	_ = r
-	_ = workers
-	_ = timeout
-	_ = getSnap
-	_ = fix
-	_ = text
-	_ = channel
-	_ = lines
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(50 * time.Millisecond):
-		return nil
-	}
-}
-
-func scanCloudStub(
-	ctx context.Context,
-	prefix string,
-	workers, rps int,
-	onHit func(string),
-	onProg func(checked, success, total uint64),
-) (sent, hits uint64, err error) {
-	_ = prefix
-	_ = workers
-	_ = rps
-	for i := uint64(0); i < 20; i++ {
-		select {
-		case <-ctx.Done():
-			return i, hits, ctx.Err()
-		default:
-		}
-		onProg(i+1, hits, 20)
-		time.Sleep(10 * time.Millisecond)
-	}
-	return 20, hits, nil
 }
