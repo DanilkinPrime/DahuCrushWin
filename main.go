@@ -19,8 +19,6 @@ import (
 	"github.com/golang-gui/goui/ui"
 )
 
-
-
 type pageID string
 
 const (
@@ -34,20 +32,18 @@ const (
 type appState struct {
 	page ui.State[pageID]
 
-	// IP-scan page
-	threadsText   ui.State[string]
-	portText      ui.State[string]
-	filterText    ui.State[string]
-	ruleFullSN    ui.State[bool] // true = keep full serial
-	ipFileName    ui.State[string]
-	ipFilePath    ui.State[string]
-	ipStatus      ui.State[string]
-	ipLog         ui.State[string]
-	ipScanning    ui.State[bool]
-	cancelIPScan  context.CancelFunc
-	ipScanMu      sync.Mutex
+	threadsText  ui.State[string]
+	portText     ui.State[string]
+	filterText   ui.State[string]
+	ruleFullSN   ui.State[bool]
+	ipFileName   ui.State[string]
+	ipFilePath   ui.State[string]
+	ipStatus     ui.State[string]
+	ipLog        ui.State[string]
+	ipScanning   ui.State[bool]
+	cancelIPScan context.CancelFunc
+	ipScanMu     sync.Mutex
 
-	// Crash / cloud page
 	workersText   ui.State[string]
 	rpsText       ui.State[string]
 	fixCam        ui.State[bool]
@@ -63,10 +59,8 @@ type appState struct {
 	snapshots     ui.State[[]snapCard]
 	snapTotal     ui.State[int]
 
-	// Text editor
 	editorText ui.State[string]
 
-	// Settings / overlay text (persisted lightly via env or file if you want)
 	channelText ui.State[string]
 	customText  ui.State[string]
 	gradOn      ui.State[bool]
@@ -82,8 +76,9 @@ type CameraTextConfig struct {
 	Channel string
 	Lines   []string
 }
+
 func newState() *appState {
-	s := &appState{
+	return &appState{
 		page:          ui.MakeState(pageMenu),
 		threadsText:   ui.MakeState("50"),
 		portText:      ui.MakeState("37777"),
@@ -94,7 +89,6 @@ func newState() *appState {
 		ipStatus:      ui.MakeState("Настройки сканера"),
 		ipLog:         ui.MakeState(""),
 		ipScanning:    ui.MakeState(false),
-
 		workersText:   ui.MakeState("200"),
 		rpsText:       ui.MakeState("500"),
 		fixCam:        ui.MakeState(true),
@@ -107,14 +101,11 @@ func newState() *appState {
 		cloudScanning: ui.MakeState(false),
 		snapshots:     ui.MakeState([]snapCard{}),
 		snapTotal:     ui.MakeState(0),
-
-		editorText: ui.MakeState(""),
-
-		channelText: ui.MakeState("DahuCrush"),
-		customText:  ui.MakeState("kitchen\nthis room good"),
-		gradOn:      ui.MakeState(true),
+		editorText:    ui.MakeState(""),
+		channelText:   ui.MakeState("DahuCrush"),
+		customText:    ui.MakeState("kitchen\nthis room good"),
+		gradOn:        ui.MakeState(true),
 	}
-	return s
 }
 
 func appendLog(st ui.State[string], line string) {
@@ -129,13 +120,8 @@ func appendLog(st ui.State[string], line string) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Entry
-// ---------------------------------------------------------------------------
-
 func main() {
 	st := newState()
-
 	err := ui.Run("com.dahucrush.app", func(app ui.App) ui.RootView {
 		return ui.Root().
 			StyleSheet(modern.FromSettings(app.Settings())).
@@ -168,20 +154,15 @@ func buildRoot(app ui.App, st *appState) ui.View {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Menu
-// ---------------------------------------------------------------------------
-
 func pageMenuView(app ui.App, st *appState) ui.View {
 	return ui.VBox(
 		ui.HBox(
 			ui.Label("DahuCrush"),
-			ui.Box().MainWeight(1),
+			ui.Label("  "),
 			ui.Button("⚙").OnClick(func() {
 				st.page.Set(pageSettings)
 			}),
 		),
-		ui.Box().MinHeight(24),
 		ui.Button("1. Круш камер").OnClick(func() {
 			st.page.Set(pageCrash)
 		}),
@@ -194,10 +175,6 @@ func pageMenuView(app ui.App, st *appState) ui.View {
 	).Spacing(12).Padding(20)
 }
 
-// ---------------------------------------------------------------------------
-// IP-prefix scan page
-// ---------------------------------------------------------------------------
-
 func pageScanView(app ui.App, st *appState) ui.View {
 	startLabel := "Запуск Сканирования"
 	if st.ipScanning.Get() {
@@ -205,11 +182,11 @@ func pageScanView(app ui.App, st *appState) ui.View {
 	}
 
 	return ui.VBox(
-		ui.Label("Скан префиксов из айпи").StyleName("title"),
+		ui.Label("Скан префиксов из айпи"),
 		ui.Label("Исходный файл: "+orDash(st.ipFileName.Get())),
 		ui.Button("Выбрать файл с IP").OnClick(func() {
 			_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-				Filters: []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+				Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 			}, func(files []ui.FileAccess, err error) {
 				if err != nil || len(files) == 0 {
 					st.ipStatus.Set("Выбор файла отменен")
@@ -225,24 +202,15 @@ func pageScanView(app ui.App, st *appState) ui.View {
 				st.ipLog.Set("Файл целей успешно загружен.\n")
 			})
 		}),
-		formRow("Потоки (Threads):", ui.TextInput().Text(st.threadsText.Get()).OnChange(func(t string) {
-			st.threadsText.Set(t)
-		})),
-		formRow("Порт по умолчанию:", ui.TextInput().Text(st.portText.Get()).OnChange(func(t string) {
-			st.portText.Set(t)
-		})),
-		formRow("Фильтр моделей:", ui.TextInput().Text(st.filterText.Get()).OnChange(func(t string) {
-			st.filterText.Set(t)
-		})),
+		formRow("Потоки (Threads):", ui.TextInput().BindText(st.threadsText)),
+		formRow("Порт по умолчанию:", ui.TextInput().BindText(st.portText)),
+		formRow("Фильтр моделей:", ui.TextInput().BindText(st.filterText)),
 		formRow("Полные серийники?:", toggleBtn(st.ruleFullSN)),
 		ui.Button(startLabel).OnClick(func() {
 			startOrStopIPScan(app, st)
 		}),
 		ui.Label(st.ipStatus.Get()),
-		ui.TextView().
-			Text(st.ipLog.Get()).
-			ReadOnly(true).
-			MinHeight(180),
+		ui.TextView().BindText(st.ipLog),
 		ui.Button("Назад в меню").OnClick(func() {
 			st.page.Set(pageMenu)
 		}),
@@ -302,7 +270,6 @@ func startOrStopIPScan(app ui.App, st *appState) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// SCANNER: replace with your ParseTarget
 		parsed := parseTargetStub(line)
 		if len(parsed) == 0 {
 			appendLog(st.ipLog, fmt.Sprintf("Строка %d пропущена: %s", i+1, line))
@@ -329,7 +296,7 @@ func startOrStopIPScan(app ui.App, st *appState) {
 
 	_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
 		DefaultName: "prefixes.txt",
-		Filters:     []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+		Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 	}, func(files []ui.FileAccess, err error) {
 		if err != nil || len(files) == 0 {
 			st.ipStatus.Set("Сохранение результатов отменено")
@@ -359,7 +326,6 @@ func startOrStopIPScan(app ui.App, st *appState) {
 			defer f.Close()
 
 			var success uint64
-			// SCANNER: replace with your Run(ctx, Options{...}, callback)
 			_ = runScanStub(ctx, targets, basePort, concurrency, func(serial, model, target string) {
 				if len(allowed) > 0 {
 					ok := false
@@ -402,17 +368,13 @@ func startOrStopIPScan(app ui.App, st *appState) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Crash / P2P page
-// ---------------------------------------------------------------------------
-
 func pageCrashView(app ui.App, st *appState) ui.View {
 	startLabel := "Запустить Скан"
 	if st.cloudScanning.Get() {
 		startLabel = "Остановить Скан"
 	}
 
-	cards := make([]ui.View, 0)
+	cards := make([]ui.View, 0, len(st.snapshots.Get()))
 	for _, c := range st.snapshots.Get() {
 		card := c
 		cards = append(cards, ui.VBox(
@@ -430,7 +392,7 @@ func pageCrashView(app ui.App, st *appState) ui.View {
 					}
 					_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
 						DefaultName: card.Serial + ".png",
-						Filters:     []ui.FileFilter{{Name: "PNG", Patterns: []string{"*.png"}}},
+						Filters:     []ui.FileFilter{{Name: "PNG", Extensions: []string{"png"}}},
 					}, func(files []ui.FileAccess, err error) {
 						if err != nil || len(files) == 0 {
 							return
@@ -450,21 +412,17 @@ func pageCrashView(app ui.App, st *appState) ui.View {
 		).Padding(8))
 	}
 
-	return ui.VBox(
-		ui.Label("Круш камер").StyleName("title"),
-		formRow("Воркеры (Сокеты):", ui.TextInput().Text(st.workersText.Get()).OnChange(func(t string) {
-			st.workersText.Set(t)
-		})),
-		formRow("Лимит RPS:", ui.TextInput().Text(st.rpsText.Get()).OnChange(func(t string) {
-			st.rpsText.Set(t)
-		})),
+	children := []ui.View{
+		ui.Label("Круш камер"),
+		formRow("Воркеры (Сокеты):", ui.TextInput().BindText(st.workersText)),
+		formRow("Лимит RPS:", ui.TextInput().BindText(st.rpsText)),
 		formRow("Фикс каму?:", toggleBtn(st.fixCam)),
 		formRow("Снапы?:", toggleBtn(st.snapCam)),
 		formRow("Кастомний текст?:", toggleBtn(st.textCam)),
 		ui.Label("Файл: "+orDash(st.cloudFileName.Get())),
 		ui.Button("Выбрать файл").OnClick(func() {
 			_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-				Filters: []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+				Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 			}, func(files []ui.FileAccess, err error) {
 				if err != nil || len(files) == 0 {
 					st.crashStatus.Set("Выбор файла отменен")
@@ -482,19 +440,19 @@ func pageCrashView(app ui.App, st *appState) ui.View {
 			startOrStopCloudScan(app, st)
 		}),
 		ui.Label(st.crashStatus.Get()),
-		ui.TextView().Text(st.crashLog.Get()).ReadOnly(true).MinHeight(120),
+		ui.TextView().BindText(st.crashLog),
 		ui.Label(fmt.Sprintf("Снапов: %d", st.snapTotal.Get())),
 		ui.Button("Очистить снапы").OnClick(func() {
 			st.snapshots.Set(nil)
 			st.snapTotal.Set(0)
 		}),
-		ui.ScrollView(
-			ui.VBox(cards...).Spacing(6),
-		).MinHeight(200),
-		ui.Button("Назад в меню").OnClick(func() {
-			st.page.Set(pageMenu)
-		}),
-	).Spacing(8).Padding(16)
+	}
+	children = append(children, cards...)
+	children = append(children, ui.Button("Назад в меню").OnClick(func() {
+		st.page.Set(pageMenu)
+	}))
+
+	return ui.VBox(children...).Spacing(8).Padding(16)
 }
 
 func startOrStopCloudScan(app ui.App, st *appState) {
@@ -557,7 +515,7 @@ func startOrStopCloudScan(app ui.App, st *appState) {
 
 	_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
 		DefaultName: defaultName,
-		Filters:     []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+		Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 	}, func(files []ui.FileAccess, err error) {
 		if err != nil || len(files) == 0 {
 			st.crashStatus.Set("Сохранение отменено")
@@ -586,7 +544,6 @@ func startOrStopCloudScan(app ui.App, st *appState) {
 			if isSerials {
 				st.crashStatus.Set("Крушим камеры")
 				st.crashLog.Set("Файл имеет серийники\n")
-				// SCANNER: StartP2PModuleScan(ctx, reader, workers, timeout, ch, getSnapshots, isFix, isText, cameraConfig)
 				ch := make(chan p2pResult, 100)
 				go func() {
 					_ = startP2PStub(ctx, strings.NewReader(clean), workers, 6*time.Second, ch,
@@ -628,7 +585,6 @@ func startOrStopCloudScan(app ui.App, st *appState) {
 				}
 				st.crashStatus.Set("Сканирование запущено...")
 				st.crashLog.Set("Выходной файл создан\n")
-				// SCANNER: ScanCloudPrefix(ctx, sample, workers, rps, onHit, onProgress)
 				sent, hits, err := scanCloudStub(ctx, sample, workers, rps, func(serial string) {
 					appendLog(st.crashLog, "Найдена камера: "+serial)
 					_, _ = out.WriteString(serial + "\n")
@@ -654,21 +610,14 @@ func startOrStopCloudScan(app ui.App, st *appState) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// Text editor
-// ---------------------------------------------------------------------------
-
 func pageEditorView(app ui.App, st *appState) ui.View {
 	return ui.VBox(
-		ui.TextView().
-			Text(st.editorText.Get()).
-			OnChange(func(t string) { st.editorText.Set(t) }).
-			MinHeight(360),
+		ui.TextView().BindText(st.editorText),
 		ui.HBox(
 			ui.Button("Назад в меню").OnClick(func() { st.page.Set(pageMenu) }),
 			ui.Button("Импортировать файл").OnClick(func() {
 				_ = app.FileDialog().OpenFile("main", ui.DialogOptions{
-					Filters: []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+					Filters: []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 				}, func(files []ui.FileAccess, err error) {
 					if err != nil || len(files) == 0 {
 						return
@@ -685,7 +634,7 @@ func pageEditorView(app ui.App, st *appState) ui.View {
 			ui.Button("Скачать файл").OnClick(func() {
 				_ = app.FileDialog().SaveFile("main", ui.DialogOptions{
 					DefaultName: "TxtData.txt",
-					Filters:     []ui.FileFilter{{Name: "Text", Patterns: []string{"*.txt"}}},
+					Filters:     []ui.FileFilter{{Name: "Text", Extensions: []string{"txt"}}},
 				}, func(files []ui.FileAccess, err error) {
 					if err != nil || len(files) == 0 {
 						return
@@ -699,22 +648,14 @@ func pageEditorView(app ui.App, st *appState) ui.View {
 	).Spacing(8).Padding(16)
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
 func pageSettingsView(app ui.App, st *appState) ui.View {
 	return ui.VBox(
-		ui.Label("Settings").StyleName("title"),
+		ui.Label("Settings"),
 		formRow("Градиент:", toggleBtn(st.gradOn)),
 		ui.Label("Имя канала (макс 32)"),
-		ui.TextInput().Text(st.channelText.Get()).OnChange(func(t string) {
-			st.channelText.Set(t)
-		}),
+		ui.TextInput().BindText(st.channelText),
 		ui.Label("Кастомний текст (макс 5×22)"),
-		ui.TextView().Text(st.customText.Get()).OnChange(func(t string) {
-			st.customText.Set(t)
-		}).MinHeight(100),
+		ui.TextView().BindText(st.customText),
 		ui.Button("Сохранить Текст").OnClick(func() {
 			ch := []rune(strings.TrimSpace(st.channelText.Get()))
 			if len(ch) > 32 {
@@ -738,13 +679,9 @@ func pageSettingsView(app ui.App, st *appState) ui.View {
 	).Spacing(10).Padding(16)
 }
 
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
 func formRow(label string, child ui.View) ui.View {
 	return ui.HBox(
-		ui.Label(label).MinWidth(140),
+		ui.Label(label),
 		child,
 	).Spacing(8)
 }
@@ -780,12 +717,7 @@ func getCameraType(serial string) string {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Stubs — replace with your real scanner package
-// ---------------------------------------------------------------------------
-
 func parseTargetStub(line string) []string {
-	// SCANNER: return ParseTarget(line)
 	return []string{line}
 }
 
@@ -796,7 +728,6 @@ func runScanStub(
 	onHit func(serial, model, target string),
 	onProg func(checked, hit, total uint64),
 ) error {
-	// SCANNER: return Run(ctx, Options{Targets: targets, Port: port, ...}, ...)
 	total := uint64(len(targets))
 	for i, t := range targets {
 		select {
@@ -829,7 +760,6 @@ func startP2PStub(
 	channel string,
 	lines []string,
 ) error {
-	// SCANNER: return StartP2PModuleScan(...)
 	_ = r
 	_ = workers
 	_ = timeout
@@ -853,7 +783,6 @@ func scanCloudStub(
 	onHit func(string),
 	onProg func(checked, success, total uint64),
 ) (sent, hits uint64, err error) {
-	// SCANNER: return ScanCloudPrefix(...)
 	_ = prefix
 	_ = workers
 	_ = rps
